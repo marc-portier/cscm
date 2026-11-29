@@ -15,9 +15,12 @@ from cscm.broker.catalogue import (
     URI_QUERY_LANDMARK,
     URI_QUERY_MOONPHASE,
     URI_QUERY_TIDE,
+    URI_QUERY_WAVE,
+    URI_QUERY_WIND,
     resolve_query_contract,
 )
 from cscm.broker.current import CmemsCurrentBroker
+from cscm.broker.meteo import OpenMeteoWaveBroker, OpenMeteoWindBroker
 from cscm.broker.exceptions import (
     BrokerError,
     GeographicOutOfDomainError,
@@ -45,6 +48,8 @@ __all__ = [
     "BelgianTideBroker",
     "HicTideBroker",
     "MdkTideBroker",
+    "OpenMeteoWindBroker",
+    "OpenMeteoWaveBroker",
     "get_broker",
     "QueryContract",
     "ParamDefinition",
@@ -52,6 +57,8 @@ __all__ = [
     "QUERY_CATALOGUE",
     "URI_QUERY_CURRENT",
     "URI_QUERY_TIDE",
+    "URI_QUERY_WIND",
+    "URI_QUERY_WAVE",
     "URI_QUERY_LANDMARK",
     "URI_QUERY_MOONPHASE",
     "resolve_query_contract",

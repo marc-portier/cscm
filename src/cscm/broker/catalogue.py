@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional
 # --- Semantic Query URIs ---
 URI_QUERY_CURRENT = "urn:cscm:query:current"
 URI_QUERY_TIDE = "urn:cscm:query:tide"
+URI_QUERY_WIND = "urn:cscm:query:wind"
+URI_QUERY_WAVE = "urn:cscm:query:wave"
 URI_QUERY_LANDMARK = "urn:cscm:query:landmark"
 URI_QUERY_MOONPHASE = "urn:cscm:query:moonphase"
 
@@ -36,6 +38,14 @@ URI_COL_CURRENT_DIR_FROM_NORTH = "urn:cscm:column:current_direction:from_north"
 URI_COL_STATION_CODE = "urn:cscm:column:station:code"
 URI_COL_WATER_LEVEL_M_TAW = "urn:cscm:column:water_level:m_taw"
 URI_COL_TIDE_SOURCE = "urn:cscm:column:tide:source"
+URI_COL_WIND_SPEED_10M = "urn:cscm:column:wind_speed_10m:m_s"
+URI_COL_WIND_GUSTS_10M = "urn:cscm:column:wind_gusts_10m:m_s"
+URI_COL_WIND_DIR_FROM = "urn:cscm:column:wind_direction:from_north"
+URI_COL_WIND_DIR_TOWARDS = "urn:cscm:column:wind_direction:towards_north"
+URI_COL_WAVE_HEIGHT_M = "urn:cscm:column:wave_height:m"
+URI_COL_WAVE_PERIOD_S = "urn:cscm:column:wave_period:s"
+URI_COL_WAVE_DIR_FROM = "urn:cscm:column:wave_direction:from_north"
+URI_COL_SEA_SURFACE_TEMP_C = "urn:cscm:column:sea_surface_temperature:deg_c"
 
 
 @dataclass(frozen=True)
@@ -297,6 +307,46 @@ QUERY_CATALOGUE: Dict[str, QueryContract] = {
             ),
         },
     ),
+    URI_QUERY_WIND: QueryContract(
+        uri=URI_QUERY_WIND,
+        title="Coastal 10 m Wind & Gust Forecasts",
+        description="Retrieves 10 m wind speed, gusts, and explicit meteorological (from) + drift (towards) directions.",
+        supported_params={
+            "lat": ParamDefinition(name="lat", uri=URI_PARAM_LAT, type_hint="float", required=False, default=51.2548, description="Target latitude in degrees north."),
+            "lon": ParamDefinition(name="lon", uri=URI_PARAM_LON, type_hint="float", required=False, default=2.9724, description="Target longitude in degrees east."),
+            "start_time": ParamDefinition(name="start_time", uri=URI_PARAM_START_TIME, type_hint="datetime", required=False, description="UTC start datetime."),
+            "end_time": ParamDefinition(name="end_time", uri=URI_PARAM_END_TIME, type_hint="datetime", required=False, description="UTC end datetime."),
+        },
+        result_schema={
+            "timestamp": ColumnDefinition(name="timestamp", uri=URI_COL_TIME_UTC, description="UTC timestamp", unit="ISO-8601 UTC"),
+            "lat": ColumnDefinition(name="lat", uri=URI_COL_LAT, description="Latitude", unit="degrees_north"),
+            "lon": ColumnDefinition(name="lon", uri=URI_COL_LON, description="Longitude", unit="degrees_east"),
+            "wind_speed_10m_m_s": ColumnDefinition(name="wind_speed_10m_m_s", uri=URI_COL_WIND_SPEED_10M, description="10 m wind speed", unit="m/s"),
+            "wind_gusts_10m_m_s": ColumnDefinition(name="wind_gusts_10m_m_s", uri=URI_COL_WIND_GUSTS_10M, description="10 m wind gusts", unit="m/s"),
+            "wind_direction_from_deg": ColumnDefinition(name="wind_direction_from_deg", uri=URI_COL_WIND_DIR_FROM, description="Meteorological direction wind blows FROM (0-360 deg)", unit="degrees"),
+            "wind_direction_towards_deg": ColumnDefinition(name="wind_direction_towards_deg", uri=URI_COL_WIND_DIR_TOWARDS, description="Vector direction wind blows TOWARDS (0-360 deg)", unit="degrees"),
+        },
+    ),
+    URI_QUERY_WAVE: QueryContract(
+        uri=URI_QUERY_WAVE,
+        title="Coastal Surface Wave & Sea Temperature Forecasts",
+        description="Retrieves significant wave height (Hs), peak period (Tp), wave direction, and sea surface temperature.",
+        supported_params={
+            "lat": ParamDefinition(name="lat", uri=URI_PARAM_LAT, type_hint="float", required=False, default=51.2548, description="Target latitude in degrees north."),
+            "lon": ParamDefinition(name="lon", uri=URI_PARAM_LON, type_hint="float", required=False, default=2.9724, description="Target longitude in degrees east."),
+            "start_time": ParamDefinition(name="start_time", uri=URI_PARAM_START_TIME, type_hint="datetime", required=False, description="UTC start datetime."),
+            "end_time": ParamDefinition(name="end_time", uri=URI_PARAM_END_TIME, type_hint="datetime", required=False, description="UTC end datetime."),
+        },
+        result_schema={
+            "timestamp": ColumnDefinition(name="timestamp", uri=URI_COL_TIME_UTC, description="UTC timestamp", unit="ISO-8601 UTC"),
+            "lat": ColumnDefinition(name="lat", uri=URI_COL_LAT, description="Latitude", unit="degrees_north"),
+            "lon": ColumnDefinition(name="lon", uri=URI_COL_LON, description="Longitude", unit="degrees_east"),
+            "wave_height_m": ColumnDefinition(name="wave_height_m", uri=URI_COL_WAVE_HEIGHT_M, description="Significant wave height Hs", unit="m"),
+            "wave_period_s": ColumnDefinition(name="wave_period_s", uri=URI_COL_WAVE_PERIOD_S, description="Wave period Tp", unit="s"),
+            "wave_direction_from_deg": ColumnDefinition(name="wave_direction_from_deg", uri=URI_COL_WAVE_DIR_FROM, description="Direction waves arrive FROM (0-360 deg)", unit="degrees"),
+            "sea_surface_temp_c": ColumnDefinition(name="sea_surface_temp_c", uri=URI_COL_SEA_SURFACE_TEMP_C, description="Sea surface temperature", unit="deg C"),
+        },
+    ),
     URI_QUERY_LANDMARK: QueryContract(
         uri=URI_QUERY_LANDMARK,
         title="Coastal Landmarks & Beach Posts (Backlog)",
@@ -337,6 +387,9 @@ def resolve_query_contract(query_uri: str) -> QueryContract:
     simple_map = {
         "current": URI_QUERY_CURRENT,
         "tide": URI_QUERY_TIDE,
+        "wind": URI_QUERY_WIND,
+        "wave": URI_QUERY_WAVE,
+        "waves": URI_QUERY_WAVE,
         "landmark": URI_QUERY_LANDMARK,
         "moon": URI_QUERY_MOONPHASE,
         "moonphase": URI_QUERY_MOONPHASE,

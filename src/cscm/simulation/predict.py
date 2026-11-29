@@ -2,6 +2,7 @@
 
 import json
 import math
+import zoneinfo
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from logging import getLogger
@@ -10,6 +11,7 @@ from typing import Optional, Union, List
 import numpy as np
 import pandas as pd
 import xarray as xr
+from scipy.interpolate import RegularGridInterpolator
 import matplotlib
 matplotlib.use('Agg')  # Headless mode for sandboxed environments
 import matplotlib.pyplot as plt
@@ -34,13 +36,67 @@ class CmemsForecastCurrentsModel:
         self.ds = ds
         self.lat_col = 'latitude' if 'latitude' in ds.coords else 'lat'
         self.lon_col = 'longitude' if 'longitude' in ds.coords else 'lon'
+        self._u_interp: Optional[RegularGridInterpolator] = None
+        self._v_interp: Optional[RegularGridInterpolator] = None
+        self._time_bounds: Optional[tuple[float, float]] = None
+        self._lat_bounds: Optional[tuple[float, float]] = None
+        self._lon_bounds: Optional[tuple[float, float]] = None
+        self._build_fast_interpolators()
+
+    def _build_fast_interpolators(self) -> None:
+        """Pre-builds RegularGridInterpolator instances for fast trajectory steps."""
+        try:
+            times = pd.to_datetime(self.ds['time'].values, utc=True)
+            epoch = pd.Timestamp("1970-01-01", tz="UTC")
+            time_sec = (times - epoch).total_seconds().to_numpy(dtype=float)
+            lats = np.asarray(self.ds[self.lat_col].values, dtype=float)
+            lons = np.asarray(self.ds[self.lon_col].values, dtype=float)
+
+            if len(time_sec) < 2 or len(lats) < 2 or len(lons) < 2:
+                return
+            if not (np.all(np.diff(time_sec) > 0) and np.all(np.diff(lats) > 0) and np.all(np.diff(lons) > 0)):
+                return
+
+            u_vals = self.ds['uo'].transpose('time', self.lat_col, self.lon_col).values.astype(float)
+            v_vals = self.ds['vo'].transpose('time', self.lat_col, self.lon_col).values.astype(float)
+
+            self._u_interp = RegularGridInterpolator(
+                (time_sec, lats, lons), u_vals, method='linear', bounds_error=False, fill_value=np.nan
+            )
+            self._v_interp = RegularGridInterpolator(
+                (time_sec, lats, lons), v_vals, method='linear', bounds_error=False, fill_value=np.nan
+            )
+            self._time_bounds = (float(time_sec[0]), float(time_sec[-1]))
+            self._lat_bounds = (float(lats[0]), float(lats[-1]))
+            self._lon_bounds = (float(lons[0]), float(lons[-1]))
+        except Exception as e:
+            log.debug(f"Fast grid interpolator unavailable, using xarray fallback: {e}")
+            self._u_interp = None
+            self._v_interp = None
 
     def get_current_vector(self, position: Position, moment: datetime) -> tuple[float, float]:
         """
         Calculates the interpolated currents vector (U_east, V_north) in m/s
         at the specified Position and timestamp.
         """
-        moment_np = np.datetime64(moment.astimezone(timezone.utc).replace(tzinfo=None))
+        moment_utc = moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
+
+        if self._u_interp is not None and self._v_interp is not None:
+            t_sec = moment_utc.timestamp()
+            if not (self._time_bounds[0] <= t_sec <= self._time_bounds[1]):
+                return 0.0, 0.0
+            if not (self._lat_bounds[0] <= position.lat <= self._lat_bounds[1]):
+                return 0.0, 0.0
+            if not (self._lon_bounds[0] <= position.lon <= self._lon_bounds[1]):
+                return 0.0, 0.0
+            pt = np.array([[t_sec, position.lat, position.lon]], dtype=float)
+            u_val = float(self._u_interp(pt)[0])
+            v_val = float(self._v_interp(pt)[0])
+            if np.isnan(u_val) or np.isnan(v_val):
+                return 0.0, 0.0
+            return u_val, v_val
+
+        moment_np = np.datetime64(moment_utc.replace(tzinfo=None))
 
         # Check temporal bounding box
         times = self.ds['time'].values
@@ -57,7 +113,6 @@ class CmemsForecastCurrentsModel:
             return 0.0, 0.0
 
         try:
-            # Squeeze and slice for speed if dataset is huge, but interp on the 3D grid is clean
             point_ds = self.ds.interp(
                 {self.lat_col: position.lat, self.lon_col: position.lon, 'time': moment_np},
                 method='linear'
@@ -179,12 +234,16 @@ def simulate_test_swim(
     start_time: datetime,
     heading_deg: float,
     duration_hours: float = 6.0,
-    time_step_sec: int = 60
+    time_step_sec: int = 60,
+    swimmer_speed_mps: float = 1.0,
+    integrator: str = "rk2",
+    wind_drift_mps: tuple[float, float] = (0.0, 0.0),
 ) -> pd.DataFrame:
     """
-    Simulates a 6-hour test swim with constant heading and swimmer speed (1 m/s),
-    incorporating live CMEMS currents velocity.
-    Returns a pandas DataFrame of the trajectory (timestamp, lat, lon, u_current, v_current).
+    Simulates a test swim with constant heading and swimmer speed (default 1.0 m/s),
+    incorporating live CMEMS currents velocity and optional wind leeway drift.
+    Supports 'rk2' (midpoint, default) and 'euler' integration.
+    Returns a pandas DataFrame of the trajectory (timestamp, lat, lon, u_current, v_current, v_magnitude).
     """
     current_pos = Position(start_pos.lat, start_pos.lon)
     current_time = start_time
@@ -193,9 +252,10 @@ def simulate_test_swim(
     trajectory = []
     heading_rad = math.radians(heading_deg)
 
-    # Intrinsic swimmer speed (1.0 m/s as defined in the plan)
-    v_swimmer_east = 1.0 * math.sin(heading_rad)
-    v_swimmer_north = 1.0 * math.cos(heading_rad)
+    # Intrinsic swimmer speed
+    v_swimmer_east = swimmer_speed_mps * math.sin(heading_rad)
+    v_swimmer_north = swimmer_speed_mps * math.cos(heading_rad)
+    w_east, w_north = wind_drift_mps
 
     # Step-by-step vector addition integration
     for elapsed in range(0, duration_sec + time_step_sec, time_step_sec):
@@ -214,13 +274,27 @@ def simulate_test_swim(
         if elapsed >= duration_sec:
             break
 
-        # Calculate combined movement components
-        v_eff_east = v_swimmer_east + u_c
-        v_eff_north = v_swimmer_north + v_c
+        if integrator == "rk2":
+            # Midpoint (RK2) step for improved accuracy across curved tidal fields
+            v_e1 = v_swimmer_east + u_c + w_east
+            v_n1 = v_swimmer_north + v_c + w_north
+            half_dt = 0.5 * time_step_sec
+            mid_lat = current_pos.lat + (v_n1 * half_dt) / 111132.0
+            mid_lon = current_pos.lon + (v_e1 * half_dt) / (111132.0 * math.cos(math.radians(current_pos.lat)))
+            mid_pos = Position(mid_lat, mid_lon)
+            mid_time = current_time + timedelta(seconds=half_dt)
+            u_mid, v_mid = model.get_current_vector(mid_pos, mid_time)
+            v_eff_east = v_swimmer_east + u_mid + w_east
+            v_eff_north = v_swimmer_north + v_mid + w_north
+            lat_ref = mid_lat
+        else:
+            v_eff_east = v_swimmer_east + u_c + w_east
+            v_eff_north = v_swimmer_north + v_c + w_north
+            lat_ref = current_pos.lat
 
         # WGS84 physical degree offsets
         delta_lat = v_eff_north * time_step_sec / 111132.0
-        delta_lon = v_eff_east * time_step_sec / (111132.0 * math.cos(math.radians(current_pos.lat)))
+        delta_lon = v_eff_east * time_step_sec / (111132.0 * math.cos(math.radians(lat_ref)))
 
         current_pos = Position(current_pos.lat + delta_lat, current_pos.lon + delta_lon)
         current_time += timedelta(seconds=time_step_sec)
@@ -272,7 +346,8 @@ def plot_daily_simulations(
     coastline_wkt_path: Optional[Path] = None,
     obstructions_wkt_path: Optional[Path] = None,
     colors_cfg: Optional[JobColorsConfig] = None,
-    labels_cfg: Optional[JobLabelsConfig] = None
+    labels_cfg: Optional[JobLabelsConfig] = None,
+    tz_str: str = "Europe/Brussels",
 ) -> None:
     """
     Generates a beautiful daily map plot showing the test swim trajectories
@@ -297,8 +372,9 @@ def plot_daily_simulations(
 
         duration_s = calc_cfg.duration_hours * 3600.0
         bearing_rad = math.radians(calc_cfg.bearing_deg)
-        v_swimmer_east = 1.0 * math.sin(bearing_rad)
-        v_swimmer_north = 1.0 * math.cos(bearing_rad)
+        swimmer_speed = getattr(calc_cfg, "swimmer_speed_mps", 1.0)
+        v_swimmer_east = swimmer_speed * math.sin(bearing_rad)
+        v_swimmer_north = swimmer_speed * math.cos(bearing_rad)
 
         end_lat = start_lat + (v_swimmer_north * duration_s) / 111132.0
         end_lon = start_lon + (v_swimmer_east * (duration_s / (111132.0 * math.cos(math.radians(start_lat)))))
@@ -344,7 +420,7 @@ def plot_daily_simulations(
     plt.contour(lons, lats, status_mask, levels=[0.5, 1.5], colors='black', linewidths=0.5, alpha=0.3, zorder=2)
 
     # 2. Vloeiende Kustlijn WKT Plotting
-    log.info(f"Rendering coastline from {coastline_wkt_path.absolute}")
+    log.info(f"Rendering coastline from {coastline_wkt_path.resolve() if coastline_wkt_path else 'N/A'}")
     if coastline_wkt_path and coastline_wkt_path.exists():
         try:
             log.info(f"Loading coastline data from: {coastline_wkt_path.name}")
@@ -411,6 +487,7 @@ def plot_daily_simulations(
             log.warning(f"Failed to render custom obstructions CSV: {e}")
 
     # 4. Trajectory Plotting with Fishbone (Visgraat)
+    local_tz = zoneinfo.ZoneInfo(tz_str)
     default_styles = {
         "PFC": {"color": "royalblue", "label": "PFC (Flood)"},
         "PEC": {"color": "forestgreen", "label": "PEC (Ebb)"}
@@ -430,30 +507,35 @@ def plot_daily_simulations(
         line_style = "-"
         label_tide = "PFC (Flood)" if tide_type == "PFC" else "PEC (Ebb)" if tide_type == "PEC" else tide_type
 
-        # Local time formatting (CEST UTC+2)
-        local_dt = start_dt + timedelta(hours=2)
+        # Local time formatting using job timezone (handles CET/CEST DST properly)
+        utc_dt = start_dt.replace(tzinfo=timezone.utc) if start_dt.tzinfo is None else start_dt
+        local_dt = utc_dt.astimezone(local_tz)
         local_time_str = local_dt.strftime('%H:%M')
-        label = f"{label_tide} ({local_time_str} CEST, max {df.iloc[-1]['v_magnitude']:.2f} m/s)"
+        tz_abbr = local_tz.tzname(local_dt) or tz_str
+        max_v = float(df['v_magnitude'].max()) if not df.empty else 0.0
+        label = f"{label_tide} ({local_time_str} {tz_abbr}, max {max_v:.2f} m/s)"
 
         # Plot full actual trajectory
         plt.plot(df['lon'], df['lat'], color=run_color, linestyle=line_style,
                  linewidth=2.2, label=label, zorder=6)
 
         # Direction annotation arrow on the actual trajectory
-        mid_idx = len(df) // 2
-        plt.annotate("", xy=(df.iloc[mid_idx+1]['lon'], df.iloc[mid_idx+1]['lat']),
-                     xytext=(df.iloc[mid_idx]['lon'], df.iloc[mid_idx]['lat']),
-                     arrowprops=dict(arrowstyle="->", color=run_color, lw=2.2), zorder=7)
+        if len(df) >= 2:
+            mid_idx = min(len(df) // 2, len(df) - 2)
+            plt.annotate("", xy=(df.iloc[mid_idx+1]['lon'], df.iloc[mid_idx+1]['lat']),
+                         xytext=(df.iloc[mid_idx]['lon'], df.iloc[mid_idx]['lat']),
+                         arrowprops=dict(arrowstyle="->", color=run_color, lw=2.2), zorder=7)
 
         # --- Visgraat backbone (Ruggengraat / Intended Course) ---
         start_lat = df.iloc[0]['lat']
         start_lon = df.iloc[0]['lon']
         duration_s = calc_cfg.duration_hours * 3600.0
         bearing_rad = math.radians(calc_cfg.bearing_deg)
+        swimmer_speed = getattr(calc_cfg, "swimmer_speed_mps", 1.0)
 
-        # Intended swimmer speed is 1.0 m/s
-        v_swimmer_east = 1.0 * math.sin(bearing_rad)
-        v_swimmer_north = 1.0 * math.cos(bearing_rad)
+        # Intended swimmer velocity
+        v_swimmer_east = swimmer_speed * math.sin(bearing_rad)
+        v_swimmer_north = swimmer_speed * math.cos(bearing_rad)
 
         # Plot intended backbone line (thin dotted)
         delta_lat_dr = (v_swimmer_north * duration_s) / 111132.0
@@ -467,6 +549,7 @@ def plot_daily_simulations(
 
         # Plot backbone navigation details label
         spine_format = labels_cfg.spine if (labels_cfg and labels_cfg.spine) else "bearing|duration|totaldistance"
+        total_km = swimmer_speed * calc_cfg.duration_hours * 3.6
         parts = []
         for f in spine_format.split("|"):
             f = f.strip().lower()
@@ -477,9 +560,9 @@ def plot_daily_simulations(
             elif f == "duration":
                 parts.append(f"{calc_cfg.duration_hours:.1f}h")
             elif f == "speed":
-                parts.append("1.0 m/s")
+                parts.append(f"{swimmer_speed:.2f} m/s")
             elif f == "totaldistance":
-                parts.append("21.6 km")
+                parts.append(f"{total_km:.1f} km")
             elif f == "ribdistance":
                 parts.append("15 min")
         spine_label_text = " | ".join(parts) if parts else ""
@@ -584,8 +667,13 @@ def plot_daily_simulations(
     plt.xlabel("Longitude (°E)", fontsize=10)
     plt.ylabel("Latitude (°N)", fontsize=10)
 
+    first_speed = getattr(first_calc, "swimmer_speed_mps", 1.0)
+    course_summary = ", ".join(
+        f"{t}={c.bearing_deg:.0f}° N ({c.duration_hours:.1f}h)"
+        for _, t, _, c in df_list
+    )
     plt.title(f"CSCM Test Swim Trajectory Predictions - {day_label}\n"
-              f"Swimmer Speed: 1.0 m/s | 6h Constant Course (PFC=316° N / PEC=333° N)",
+              f"Swimmer Speed: {first_speed:.2f} m/s | {course_summary}",
               fontsize=12, fontweight='bold')
 
     plt.legend(loc="upper left", frameon=True, facecolor="white", edgecolor="none", fontsize=9)

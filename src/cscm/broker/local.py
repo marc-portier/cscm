@@ -12,9 +12,12 @@ from cscm.broker.base import AbstractDataBroker, NamedQuery, QueryResult
 from cscm.broker.catalogue import (
     URI_QUERY_CURRENT,
     URI_QUERY_TIDE,
+    URI_QUERY_WAVE,
+    URI_QUERY_WIND,
     resolve_query_contract,
 )
 from cscm.broker.current import CmemsCurrentBroker
+from cscm.broker.meteo import OpenMeteoWaveBroker, OpenMeteoWindBroker
 from cscm.broker.tide import BelgianTideBroker, HicTideBroker, MdkTideBroker
 from cscm.commons import singleton
 
@@ -33,10 +36,14 @@ class CompositeDataBroker(AbstractDataBroker):
         self,
         current_broker: Optional[CmemsCurrentBroker] = None,
         tide_broker: Optional[AbstractDataBroker] = None,
+        wind_broker: Optional[AbstractDataBroker] = None,
+        wave_broker: Optional[AbstractDataBroker] = None,
     ):
         self._registry: Dict[str, AbstractDataBroker] = {
             URI_QUERY_CURRENT: current_broker or CmemsCurrentBroker(),
             URI_QUERY_TIDE: tide_broker or BelgianTideBroker(),
+            URI_QUERY_WIND: wind_broker or OpenMeteoWindBroker(),
+            URI_QUERY_WAVE: wave_broker or OpenMeteoWaveBroker(),
         }
 
     def register_broker(self, uri: str, broker: AbstractDataBroker) -> None:

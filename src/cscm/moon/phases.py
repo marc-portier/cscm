@@ -1,11 +1,12 @@
 from datetime import datetime
+from typing import Any, Optional
 from skyfield import almanac
 from cscm.moon.manager import MoonDataManager
 
-# 1. Laad de astronomische data van NASA (JPL ephemeris) via MoonDataManager
-_moon_manager = MoonDataManager()
-eph = _moon_manager.get_ephemeris('de421.bsp')
-ts = _moon_manager.get_timescale()
+_moon_manager: Optional[Any] = None
+_eph = None
+_ts = None
+
 phases = [
     ("new moon", 0),
     ("1st qrtr", 90),
@@ -14,9 +15,40 @@ phases = [
 ]
 
 
+def _get_manager() -> MoonDataManager:
+    global _moon_manager
+    if _moon_manager is None:
+        _moon_manager = MoonDataManager()
+    return _moon_manager
+
+
+def _get_ephemeris():
+    global _eph
+    if _eph is None:
+        _eph = _get_manager().get_ephemeris('de421.bsp')
+    return _eph
+
+
+def _get_timescale():
+    global _ts
+    if _ts is None:
+        _ts = _get_manager().get_timescale()
+    return _ts
+
+
+def __getattr__(name: str):
+    if name == "eph":
+        return _get_ephemeris()
+    if name == "ts":
+        return _get_timescale()
+    if name == "_moon_manager":
+        return _get_manager()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def datetime_to_ts(dt: datetime):
     """Convert a datetime object to a Skyfield Time object."""
-    return ts.utc(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+    return _get_timescale().utc(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
 
 
 def get_phases(t0: datetime, t1: datetime):
@@ -28,7 +60,7 @@ def get_phases(t0: datetime, t1: datetime):
     - the name of the phase
     - the angle of the phase in degrees
     """
-    t, y = almanac.find_discrete(datetime_to_ts(t0), datetime_to_ts(t1), almanac.moon_phases(eph))
+    t, y = almanac.find_discrete(datetime_to_ts(t0), datetime_to_ts(t1), almanac.moon_phases(_get_ephemeris()))
     return [
         (
             ti.utc_datetime(),

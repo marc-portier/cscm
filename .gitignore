@@ -1,4 +1,5 @@
 data/
+!webapp/src/data/
 .venv/
 experimenting/
 .env
@@ -11,3 +12,7 @@ qgis/
 # Local private agent customizations
 .agents/**/local*
 .agents/local*
+
+# Webapp build & dependencies
+webapp/node_modules/
+webapp/dist/

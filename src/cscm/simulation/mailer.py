@@ -10,7 +10,7 @@ from pathlib import Path
 from logging import getLogger
 from typing import Optional, List
 import smtplib
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, gettempdir
 
 log = getLogger(__name__)
 
@@ -119,7 +119,7 @@ def send_simulation_email(
 
         # Local HTML fallback saving
         try:
-            with NamedTemporaryFile(suffix=".html", prefix="simulation_email_", dir="/tmp", delete=False) as tf:
+            with NamedTemporaryFile(suffix=".html", prefix="simulation_email_", dir=gettempdir(), delete=False) as tf:
                 tf.write(html_body.encode("utf-8"))
                 log.info(f"email-html message saved to {tf.name} for manual evaluation.")
         except Exception as e:
@@ -130,6 +130,7 @@ def send_simulation_email(
     smtp_user = os.environ.get("SMTP_USER")
     smtp_pass = os.environ.get("SMTP_PASS")
     smtp_port = int(smtp_port_str)
+    use_starttls = os.environ.get("SMTP_STARTTLS", "").strip().lower() in ("1", "true", "yes") or smtp_port == 587
 
     msg = build_simulation_email(
         to_list=to_list,
@@ -143,6 +144,8 @@ def send_simulation_email(
     # SMTP Transmission block
     log.info(f"Connecting to SMTP relay server at {smtp_host}:{smtp_port}...")
     with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+        if use_starttls:
+            server.starttls()
         if smtp_user and smtp_pass:
             log.info(f"Authenticating SMTP session for user: {smtp_user}...")
             server.login(smtp_user, smtp_pass)

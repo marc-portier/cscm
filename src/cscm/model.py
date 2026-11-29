@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import math
-from typing import Callable
+from typing import Any, Callable, Optional
 import pandas as pd
 
 
@@ -91,15 +91,27 @@ class LabeledPosition(Position):
 
 class Environment(ABC):
     """
-    Abstract base class for environment parmeters
+    Abstract base class for environment parameters
     """
 
     @abstractmethod
     def current(self) -> SpeedVector:
         """
-        Gets the current vector of the current.
+        Gets the current vector of the water current.
         """
-    pass
+        pass
+
+    def wind(self) -> Optional[SpeedVector]:
+        """
+        Optional 10 m wind speed vector (towards direction) in m/s.
+        """
+        return None
+
+    def waves(self) -> Optional[dict[str, Any]]:
+        """
+        Optional wave conditions dictionary (e.g. hs_m, tp_s, dir_deg).
+        """
+        return None
 
 
 class MovingObject(ABC):
@@ -122,8 +134,8 @@ class MovingObject(ABC):
         Can use the instance of the environment to check for model compatibility, should raise an exception (ValueError) if not.
         All subsequent calls to move() are expected to receive smilar Environment instances, but this is not enforced.
         """
-        self.reset(at=at.pos)
-        if (environment is not None):
+        self.reset(at=at)
+        if environment is not None:
             self.env_compat_check(environment)
 
     def env_compat_check(self, environment: Environment):
@@ -143,35 +155,30 @@ class MovingObject(ABC):
         its state and its effect in subsequent moves.
         """
         my_speed_vector = self.calculate_speed(heading_deg, time_s, environment)
-        current_vector = environment.get_current()
+        current_vector = environment.current()
         effective_speed_vector = SpeedVector(
             v_east_mps=my_speed_vector.v_east_mps + current_vector.v_east_mps,
             v_north_mps=my_speed_vector.v_north_mps + current_vector.v_north_mps,
         )
-        # Calculate new position based on effective speed vector and time
-        new_lat = self.pos.lat + self.converter.dist_m2lat_diff(effective_speed_vector.v_north_mps * time_s)
-        new_lon = self.pos.lon + self.converter.dist_m2lon_diff(effective_speed_vector.v_east_mps * time_s)
-        new_position = Position(lat=new_lat, lon=new_lon)
+        new_position = self.pos.relative_speed_time(effective_speed_vector, time_s)
         self.time_s += time_s
         self.pos = new_position
         self.trajectory.append((self.time_s, new_position))
         self.guidance.append((self.time_s, heading_deg))
+        return new_position
 
     def calculate_speed(self, heading_deg: float, time_s: int, environment: Environment) -> SpeedVector:
         """
         Calculates the effective speed vector of the object in the environment for a given time in seconds,
-        with a given intended heading in degrees.
-        Note the environment may affect the actual movement (direction and speed) of the object, e.g. by currents.
-        Returns the effective speed vector of the object in meters per second.
+        with a given intended heading in degrees (0 deg = North, 90 deg = East).
+        Returns the intrinsic speed vector of the object in meters per second.
         """
         proper_speed_mps = self.calculate_proper_speed_mps(heading_deg, time_s, environment)
         proper_direction_deg = heading_deg + self.calculate_proper_direction_deviation(heading_deg, time_s, environment)
-        # Convert direction to radians
         proper_direction_rad = math.radians(proper_direction_deg)
-        # Calculate speed vector components
-        v_east = proper_speed_mps * math.cos(proper_direction_rad)
-        v_north = proper_speed_mps * math.sin(proper_direction_rad)
-        return SpeedVector(v_east=v_east, v_north=v_north)
+        v_east = proper_speed_mps * math.sin(proper_direction_rad)
+        v_north = proper_speed_mps * math.cos(proper_direction_rad)
+        return SpeedVector(v_east_mps=v_east, v_north_mps=v_north)
 
     @abstractmethod
     def calculate_proper_speed_mps(self, heading_deg: float, time_s: int, environment: Environment) -> float:
@@ -217,9 +224,9 @@ class Swimmer(MovingObject):
         self.heading_jitter_fn = heading_jitter_fn
 
     def calculate_proper_speed_mps(self, heading_deg: float, time_s: int, environment: Environment) -> float:
-        speed = self.speed_fn(time_s)
+        speed = self.speed_fn(self.time_s)
         if self.speed_jitter_fn:
-            return speed + self.speed_jitter_fn(self.time_s, speed)
+            return self.speed_jitter_fn(self.time_s, speed)
         return speed
 
     def calculate_proper_direction_deviation(self, heading_deg: float, time_s: int, environment: Environment) -> float:
@@ -325,6 +332,17 @@ class EnvironmentModel:  # something that can produce an Environment instance fo
         pass
 
 
+def haversine_distance_m(p1: Position, p2: Position) -> float:
+    """Computes great-circle distance in meters between two WGS84 positions."""
+    earth_radius_m = 6371000.0
+    phi1 = math.radians(p1.lat)
+    phi2 = math.radians(p2.lat)
+    d_phi = math.radians(p2.lat - p1.lat)
+    d_lambda = math.radians(p2.lon - p1.lon)
+    a = math.sin(d_phi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
+    return 2.0 * earth_radius_m * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
 @dataclass
 class TrajectoryResult:
     """
@@ -333,9 +351,9 @@ class TrajectoryResult:
         trajectory (list): A list of tuples (time_s, Position) representing the trajectory of the moving object.
         guidance (list): A list of tuples (time_s, heading_deg) representing the guidance of the moving object.
     """
-    trajectory: list[(int, Position)]
-    guidance: list[(int, float)]
-    durartion_s: int
+    trajectory: list[tuple[int, Position]]
+    guidance: list[tuple[int, float]]
+    duration_s: int
 
 
 # something that uses some config (size of discrete time step, ...)
@@ -369,18 +387,18 @@ class TrajectoryCalculator:
         :param duration_s: The duration in seconds for the trajectory calculation.
         :param environment_model: The environment model to use for the trajectory calculation.
 
-        :return: A list of tuples (time_s, Position) representing the trajectory of the moving object.
+        :return: TrajectoryResult with trajectory, guidance, and duration_s.
         """
         moving_object.start(at=start_position, environment=environment_model.get_environment(start_position, start_time))
         trajectory = [(0, start_position)]
-        guidance = [(0, heading_deg_fn(0))]
+        guidance = []
         current_time = start_time
         for timelapsed_s in range(0, duration_s, self.time_step_s):
-            current_time += timedelta(seconds=self.time_step_s)
             env = environment_model.get_environment(moving_object.pos, current_time)
             heading_deg = heading_deg_fn(timelapsed_s)
             guidance.append((timelapsed_s, heading_deg))
             new_position = moving_object.move(heading_deg, self.time_step_s, env)
+            current_time += timedelta(seconds=self.time_step_s)
             trajectory.append((timelapsed_s + self.time_step_s, new_position))
         return TrajectoryResult(trajectory=trajectory, guidance=guidance, duration_s=duration_s)
 
@@ -417,6 +435,11 @@ class TrajectoryFinder:
         """
         self.calc_time_step_s = calc_time_step_s
         self.environment_model = environment_model
+
+    @staticmethod
+    def _is_within_tolerance(pos: Position, target: Position, tolerance_m: float = 250.0) -> bool:
+        """Returns True when pos is within tolerance_m meters of target."""
+        return haversine_distance_m(pos, target) <= tolerance_m
 
     def find_optimum(
             self,

@@ -10,6 +10,7 @@ from logging import getLogger
 import numpy as np
 import pandas as pd
 import xarray as xr
+from scipy.ndimage import binary_dilation
 import matplotlib
 matplotlib.use('Agg')  # Headless mode for sandboxed environments
 import matplotlib.pyplot as plt
@@ -66,7 +67,8 @@ def classify_grid_cells(ds: xr.Dataset) -> tuple[np.ndarray, np.ndarray]:
     """
     Classifies each cell in the NetCDF grid as Land (0), Boundary (1), or Water (2).
     Land is defined as any cell where 'uo' is completely NaN or constant 0.
-    Boundary is defined as any water cell adjacent (including diagonals) to a land cell.
+    Boundary is defined as any water cell adjacent (including diagonals) to a land cell
+    or lying on the outer border of the grid.
     Water is a water cell with no adjacent land cells.
     Returns:
         status_mask: 2D array of ints (0: Land, 1: Boundary, 2: Water)
@@ -81,36 +83,17 @@ def classify_grid_cells(ds: xr.Dataset) -> tuple[np.ndarray, np.ndarray]:
 
     num_lats, num_lons = is_land.shape
     status_mask = np.zeros((num_lats, num_lons), dtype=int)  # Default to 0 (Land)
-
-    # Default all water cells to 2 (Water)
     status_mask[~is_land] = 2
 
-    # Adjacency check for boundary cell classification
-    for y in range(num_lats):
-        for x in range(num_lons):
-            if is_land[y, x]:
-                continue
-
-            # Check 8 neighbors (diagonals included)
-            has_land_neighbor = False
-            for dy in [-1, 0, 1]:
-                for dx in [-1, 0, 1]:
-                    if dy == 0 and dx == 0:
-                        continue
-                    ny, nx = y + dy, x + dx
-                    if 0 <= ny < num_lats and 0 <= nx < num_lons:
-                        if is_land[ny, nx]:
-                            has_land_neighbor = True
-                            break
-                    else:
-                        # Out of grid bounds is considered a boundary limit
-                        has_land_neighbor = True
-                        break
-                if has_land_neighbor:
-                    break
-
-            if has_land_neighbor:
-                status_mask[y, x] = 1  # Boundary (grey)
+    if num_lats > 0 and num_lons > 0:
+        dilated_land = binary_dilation(is_land, structure=np.ones((3, 3), dtype=bool))
+        on_border = np.zeros_like(is_land, dtype=bool)
+        on_border[0, :] = True
+        on_border[-1, :] = True
+        on_border[:, 0] = True
+        on_border[:, -1] = True
+        is_boundary = (~is_land) & (dilated_land | on_border)
+        status_mask[is_boundary] = 1
 
     is_boundary_mask = (status_mask == 1)
     return status_mask, is_boundary_mask

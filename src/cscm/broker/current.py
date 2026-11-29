@@ -84,34 +84,51 @@ class CmemsCurrentBroker(AbstractDataBroker):
                     max_distance_km=500.0,
                 )
 
-        # 1. Resolve covering NetCDF file
+        # 1. Resolve covering NetCDF file(s)
         covering = self.manager.find_covering_files(start_time, end_time)
-        target_file: Optional[Path] = None
-
+        candidate_entries = []
         if covering:
-            covering.sort(key=lambda e: e.retrieved_at, reverse=True)
-            target_file = self.manager.data_folder / covering[0].file_name
+            candidate_entries = sorted(covering, key=lambda e: e.retrieved_at, reverse=True)
         else:
             catalog = self.manager.get_catalog()
             overlapping = [e for e in catalog if e.overlaps(start_time, end_time)]
             if overlapping:
-                overlapping.sort(key=lambda e: e.retrieved_at, reverse=True)
-                target_file = self.manager.data_folder / overlapping[0].file_name
+                candidate_entries = sorted(overlapping, key=lambda e: e.retrieved_at, reverse=True)
 
-        if target_file is None or not target_file.exists():
+        target_files: List[Path] = [
+            self.manager.data_folder / e.file_name
+            for e in candidate_entries
+            if (self.manager.data_folder / e.file_name).exists()
+        ]
+
+        if not target_files:
             log.info(f"No cached CMEMS file covering [{start_time}, {end_time}]. Triggering retrieval...")
             self.manager.retrieve(start_date=start_time, end_date=end_time, limit=1)
             covering = self.manager.find_covering_files(start_time, end_time)
             if covering:
-                target_file = self.manager.data_folder / covering[0].file_name
+                covering.sort(key=lambda e: e.retrieved_at, reverse=True)
+                target_files = [
+                    self.manager.data_folder / e.file_name
+                    for e in covering
+                    if (self.manager.data_folder / e.file_name).exists()
+                ]
             else:
                 nc_files = sorted(self.manager.data_folder.glob("*.nc"))
                 if not nc_files:
                     raise RuntimeError(f"No CMEMS NetCDF files available in {self.manager.data_folder}")
-                target_file = nc_files[-1]
+                target_files = [nc_files[-1]]
 
-        # 2. Extract currents from NetCDF
-        with xr.open_dataset(target_file) as ds:
+        # 2. Extract currents from one or multiple overlapping NetCDF files
+        opened_datasets = [xr.open_dataset(tf) for tf in target_files]
+        try:
+            if len(opened_datasets) == 1:
+                ds = opened_datasets[0]
+            else:
+                # Concatenate along time, keeping newest retrieval if timestamps overlap
+                ds = xr.concat(opened_datasets, dim="time")
+                _, unique_idx = np.unique(ds["time"].values, return_index=True)
+                ds = ds.isel(time=np.sort(unique_idx)).sortby("time")
+
             lats = ds["latitude"].values
             lons = ds["longitude"].values
             status_mask, _ = classify_grid_cells(ds)
@@ -182,7 +199,8 @@ class CmemsCurrentBroker(AbstractDataBroker):
             metadata = {
                 "uri": URI_QUERY_CURRENT,
                 "provider": "cmems",
-                "source_file": target_file.name,
+                "source_file": target_files[0].name,
+                "source_files": [tf.name for tf in target_files],
                 "avoid_boundary_damping": avoid_damping,
                 "points_queried": len(target_coords),
                 "grid_points": grid_metadata if len(grid_metadata) > 1 else grid_metadata[0],
@@ -195,3 +213,6 @@ class CmemsCurrentBroker(AbstractDataBroker):
             }
 
             return QueryResult(_df=combined_df, metadata=metadata)
+        finally:
+            for opened in opened_datasets:
+                opened.close()

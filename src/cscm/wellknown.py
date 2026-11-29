@@ -169,6 +169,16 @@ def random_jitter(percentage: float, base: float = None, max: float = None):
     return jitter_fn
 
 
+def signed_jitter(amplitude: float):
+    """
+    Returns a function that emits a symmetric random deviation in [-amplitude, +amplitude].
+    """
+    def deviation_fn(time_s: int, value: float) -> float:
+        return random.uniform(-amplitude, amplitude)
+
+    return deviation_fn
+
+
 # Swimmers
 SWIMMERS = dict(
     MBL_MIDR=Swimmer(
@@ -186,8 +196,8 @@ SWIMMERS = dict(
     MPO=Swimmer(
         name="Marc Portier",
         speed_fn=constant(0.91),
-        speed_jitter_fn=random_jitter(0.05, max=0.3),    # 5% jitter, max 0.3 m/s
-        heading_jitter_fn=random_jitter(1.0, base=2.0)   # +/- 2 degree jitter),
+        speed_jitter_fn=random_jitter(0.05),   # +/- 5% around current speed
+        heading_jitter_fn=signed_jitter(2.0),  # +/- 2 degree jitter
     ),
 )
 

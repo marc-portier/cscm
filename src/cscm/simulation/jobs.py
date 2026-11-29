@@ -9,7 +9,7 @@ import yaml
 import pandas as pd
 
 from cscm.model import Position
-from cscm.wellknown import POSITIONS as wkPositions
+from cscm.wellknown import POSITIONS as wkPositions, SWIMMERS as wkSwimmers
 
 
 @dataclass
@@ -25,6 +25,8 @@ class JobCalcConfig:
     from_pos: Position
     bearing_deg: float
     duration_hours: float
+    swimmer_id: str = "MBL_MIDR"
+    swimmer_speed_mps: float = 1.0
     start_time_detect: Optional[List[str]] = None  # "pec", "pfc", etc.
     start_time_exact: Optional[datetime] = None
     detect_in_range_local: Optional[tuple[str, str]] = None  # ("05:00", "17:00")
@@ -149,6 +151,9 @@ def parse_job_file(job_yaml_path: Path) -> JobConfig:
         bearing = float(c.get("bearing", 316.0))
         duration_str = str(c.get("duration", "6h"))
         duration_hours = float(duration_str.replace("h", "").strip())
+        swimmer_id = str(c.get("by", "MBL_MIDR")).strip().upper()
+        swimmer = wkSwimmers.get(swimmer_id)
+        swimmer_speed_mps = float(swimmer.speed_fn(0)) if swimmer else 1.0
 
         # Start time parsing
         start_time_raw = c.get("start-time", {}) or c.get("time", {})
@@ -184,6 +189,8 @@ def parse_job_file(job_yaml_path: Path) -> JobConfig:
                 from_pos=from_pos,
                 bearing_deg=bearing,
                 duration_hours=duration_hours,
+                swimmer_id=swimmer_id,
+                swimmer_speed_mps=swimmer_speed_mps,
                 start_time_detect=detect_type,
                 start_time_exact=exact_time,
                 detect_in_range_local=in_range_local

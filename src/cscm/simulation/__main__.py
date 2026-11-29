@@ -4,6 +4,7 @@ import os
 import sys
 import argparse
 import logging
+import tempfile
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
@@ -212,7 +213,8 @@ def run_job(cfg: JobConfig, nc_file: Path, base_date: datetime, forecast_notice:
                             start_pos=calc.from_pos,
                             start_time=p_time_utc,
                             heading_deg=calc.bearing_deg,
-                            duration_hours=calc.duration_hours
+                            duration_hours=calc.duration_hours,
+                            swimmer_speed_mps=calc.swimmer_speed_mps,
                         )
 
                         daily_runs.append((df_traj, p_type, p_time_utc, calc))
@@ -227,7 +229,8 @@ def run_job(cfg: JobConfig, nc_file: Path, base_date: datetime, forecast_notice:
                         start_pos=calc.from_pos,
                         start_time=p_time_utc,
                         heading_deg=calc.bearing_deg,
-                        duration_hours=calc.duration_hours
+                        duration_hours=calc.duration_hours,
+                        swimmer_speed_mps=calc.swimmer_speed_mps,
                     )
                     daily_runs.append((df_traj, "CUSTOM", p_time_utc, calc))
 
@@ -301,7 +304,8 @@ def run_job(cfg: JobConfig, nc_file: Path, base_date: datetime, forecast_notice:
             coastline_wkt_path=cfg.extra.coastline_path,
             obstructions_wkt_path=cfg.extra.obstructions_path,
             colors_cfg=cfg.results.colors if cfg.results else None,
-            labels_cfg=cfg.results.labels if cfg.results else None
+            labels_cfg=cfg.results.labels if cfg.results else None,
+            tz_str=cfg.tz_str,
         )
 
         # 4. SMTP HTML Email Dispatch
@@ -375,7 +379,7 @@ def main() -> None:
     # Handle cron-install templates instantly
     if args.cron_install:
         project_root = Path(os.getcwd()).resolve()
-        cron_script_path = Path("/tmp/cscm_daily_prediction")
+        cron_script_path = Path(tempfile.gettempdir()) / "cscm_daily_prediction"
         cron_content = f"""#!/bin/bash
 # CSCM Daily Automated Prediction Cron Executable
 # Generated on {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}

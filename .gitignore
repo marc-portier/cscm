@@ -1,4 +1,5 @@
 data/
+!webapp/src/data/
 .venv/
 experimenting/
 .env

@@ -1,9 +1,11 @@
 """Unit tests for the optional FastAPI CSCM web bridge."""
 
-from fastapi.testclient import TestClient
 import pytest
 
-from cscm.web.api import create_app
+fastapi = pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from cscm.web.api import create_app  # noqa: E402
 
 
 @pytest.fixture
